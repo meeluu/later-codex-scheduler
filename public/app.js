@@ -26,7 +26,9 @@ const el = (tag, text, cls) => {
 const local = d => new Date(d.getTime() - d.getTimezoneOffset()*60000).toISOString().slice(0,16);
 const when = ms => new Intl.DateTimeFormat('zh-CN',{month:'short',day:'numeric',year:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}).format(ms);
 const pending = j => ['pending','sending'].includes(j.status);
-const labels = {pending:'待发送',sending:'投递中',queued:'已入队',failed:'发送失败',unconfirmed:'待核对',cancelled:'已取消'};
+const labels = {pending:'待发送',sending:'投递中',queued:'已入队',delivered:'已送达',failed:'发送失败',unconfirmed:'待核对',cancelled:'已取消'};
+const providers = {codex:'Codex',workbuddy:'WorkBuddy'};
+let provider = 'codex', catalogVersion = 0;
 const state = {projects:[],jobs:[],edit:null,requestId:crypto.randomUUID(),tab:'waiting',view:'compose',cancel:null};
 async function api(path, method = 'GET', data) {
   const opts = {method,headers:{'X-Later':'1'}};
@@ -64,9 +66,19 @@ function threads(selected = '') {
   $('thread').disabled=!list.length;
   for (const b of $('projectList').querySelectorAll('button')) b.classList.toggle('chosen',b.dataset.id===$('project').value);
 }
-async function loadProjects() {
-  const items=await api('projects');
-  const project=$('project').value, thread=$('thread').value;
+async function loadProjects(next = provider, project = $('project').value, thread = $('thread').value) {
+  const version=++catalogVersion;
+  provider=next;
+  for (const b of document.querySelectorAll('[data-provider]')) b.setAttribute('aria-pressed',String(b.dataset.provider===next));
+  state.projects=[]; $('project').replaceChildren(new Option('正在读取项目…','')); $('projectList').replaceChildren(); threads();
+  let items;
+  try { items=await api('projects?provider='+next); }
+  catch (err) {
+    if (version!==catalogVersion) return;
+    $('project').replaceChildren(new Option('项目列表不可用',''));
+    throw err;
+  }
+  if (version!==catalogVersion) return;
   state.projects=items; $('project').replaceChildren(new Option('选择项目','')); $('projectList').replaceChildren();
   for (const p of items) {
     $('project').add(new Option(p.name,p.id));
@@ -84,7 +96,10 @@ function editMode(job) {
   $('formTitle').textContent=job?'编辑定时消息':'新建定时消息';
   $('submit').querySelector('span').textContent=job?'保存修改':'安排发送';
   $('discard').hidden=!job;
-  if (job) { $('project').value=job.projectId; threads(job.threadId); $('prompt').value=job.prompt; $('due').value=local(new Date(job.due)); }
+  if (job) {
+    loadProjects(job.provider || 'codex',job.projectId,job.threadId).catch(err=>notice(err.message,true));
+    $('prompt').value=job.prompt; $('due').value=local(new Date(job.due));
+  }
   else { $('prompt').value=''; setTime(30); }
   charCount(); view('compose');
 }
@@ -97,7 +112,7 @@ function renderJobs() {
   const nodes=jobs.map(j=>{
     const box=el('article','','job'), top=el('div','','jobTop');
     top.append(el('strong',when(j.due)),el('span',labels[j.status]||j.status,'badge')); box.append(top);
-    box.append(el('p',j.prompt),el('small',j.project+'  /  '+j.thread));
+    box.append(el('p',j.prompt),el('small',providers[j.provider || 'codex']+'  /  '+j.project+'  /  '+j.thread));
     if (j.detail) box.append(el('small',j.detail));
     if (j.status==='pending') {
       const buttons=el('div','','jobActions'),edit=el('button','编辑'),cancel=el('button','取消');
@@ -130,7 +145,7 @@ $('form').onsubmit=async e=>{
   $('submit').disabled=true;
   try {
     const editing=Boolean(state.edit);
-    await api('jobs',editing?'PUT':'POST',{id:state.edit||state.requestId,projectId:$('project').value,threadId:$('thread').value,prompt,due});
+    await api('jobs',editing?'PUT':'POST',{id:state.edit||state.requestId,provider,projectId:$('project').value,threadId:$('thread').value,prompt,due});
     editMode(null);state.tab='waiting';view('plans');await loadJobs();notice(editing?'已保存修改。':'已安排发送 · '+when(due));
   } catch(err){notice(err.message,true);} finally{$('submit').disabled=false;}
 };
@@ -139,10 +154,41 @@ $('confirmCancel').onclick=async()=>{
   try {await api('jobs/'+state.cancel,'DELETE');await loadJobs();notice('已取消这条发送计划。');}catch(err){notice(err.message,true);}
 };
 $('keep').onclick=()=>$('cancelDialog').close();
+$('stopService').onclick=async()=>{
+  try {
+    const jobs=await api('jobs');
+    const count=jobs.filter(job=>job.status==='pending').length;
+    $('pendingCount').textContent='当前有 '+count+' 条待发送计划。';
+    $('stopError').textContent='';
+    $('stopDialog').showModal();
+  } catch(err) { notice(err.message,true); }
+};
+$('keepService').onclick=()=>$('stopDialog').close();
+$('confirmStop').onclick=async()=>{
+  $('confirmStop').disabled=true;
+  try {
+    await api('shutdown','POST');
+    clearInterval(pollTimer);
+    $('stopDialog').close();
+    side(false);
+    $('sidebar').hidden=true;
+    document.querySelector('main').hidden=true;
+    $('stoppedScreen').hidden=false;
+    $('stoppedScreen').querySelector('h1').focus();
+    ++pollVersion;
+  } catch(err) {
+    $('stopError').textContent=err.message;
+    $('confirmStop').disabled=false;
+  }
+};
 $('discard').onclick=()=>editMode(null);
 $('composeNav').onclick=()=>state.edit?editMode(null):view('compose');
 $('plansNav').onclick=()=>{view('plans');loadJobs().catch(err=>notice(err.message,true));};
 $('project').onchange=()=>threads();$('prompt').oninput=charCount;
+for (const b of document.querySelectorAll('[data-provider]')) b.onclick=()=>{
+  if (b.dataset.provider===provider) return;
+  notice(); loadProjects(b.dataset.provider,'','').catch(err=>notice(err.message,true));
+};
 $('openSide').onclick=()=>side(true);$('closeSide').onclick=$('shade').onclick=()=>{side(false);$('openSide').focus();};
 document.onkeydown=e=>{if (e.key==='Escape' && document.body.classList.contains('sideOpen')) $('closeSide').click();};
 $('refresh').onclick=async()=>{try{await loadProjects();notice('项目列表已刷新。');}catch(err){notice(err.message,true);}};
@@ -150,5 +196,5 @@ for(const b of document.querySelectorAll('[data-delay]')) b.onclick=()=>setTime(
 for(const b of document.querySelectorAll('[data-tab]')) b.onclick=()=>{state.tab=b.dataset.tab;renderJobs();};
 $('zone').textContent=Intl.DateTimeFormat().resolvedOptions().timeZone;
 setTime(30); renderJobs();threads();
+const pollTimer=setInterval(()=>loadJobs().catch(()=>{}),4000);
 await Promise.all([loadProjects(),loadJobs()].map(p=>p.catch(err=>notice(err.message,true))));
-setInterval(()=>loadJobs().catch(()=>{}),4000);

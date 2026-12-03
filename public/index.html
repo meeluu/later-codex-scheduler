@@ -1,31 +1,32 @@
 <!doctype html>
 <html lang="zh-CN"><head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta name="theme-color" content="#f7f8f5"><title>Later · Codex 定时消息</title>
+  <meta name="theme-color" content="#f7f8f5"><title>Later · 定时消息</title>
   <link rel="icon" href="/mark.svg"><link rel="stylesheet" href="/style.css">
   <script type="module" src="/app.js"></script>
 </head><body>
   <aside id="sidebar">
-    <div class="brand"><img src="/mark.svg" alt=""><div><strong>Later</strong><small>Codex 定时助手</small></div><button class="mobile iconbutton" id="closeSide" aria-label="关闭侧栏" data-icon="x"></button></div>
+    <div class="brand"><img src="/mark.svg" alt=""><div><strong>Later</strong><small>对话定时助手</small></div><button class="mobile iconbutton" id="closeSide" aria-label="关闭侧栏" data-icon="x"></button></div>
     <nav aria-label="工作台"><button id="composeNav" class="nav active"><i data-icon="edit"></i>新建定时消息</button><button id="plansNav" class="nav"><i data-icon="list"></i>发送计划<span class="count" id="count">0</span></button></nav>
     <div class="sideTitle"><span>我的项目</span><button id="refresh" class="iconbutton" data-icon="refresh" aria-label="刷新项目列表" title="刷新项目列表"></button></div>
     <div id="projectList"></div>
-    <footer><span class="connection" aria-hidden="true"></span><div><b id="health">正在连接</b><small>本地调度服务</small></div></footer>
+    <footer><span class="connection" aria-hidden="true"></span><div><b id="health">正在连接</b><small>本地调度服务</small></div><button type="button" class="quiet" id="stopService">停止服务</button></footer>
   </aside>
   <button id="shade" aria-label="关闭导航" hidden></button>
   <main><header><span class="trail"><button class="mobile iconbutton" id="openSide" data-icon="menu" aria-label="打开侧栏"></button>工作台 <span class="slash">/</span> <b id="crumb">新建定时消息</b></span><span class="zone"><i data-icon="globe"></i><span id="zone"></span></span></header>
   <div class="workspace">
     <div id="notice" role="status" hidden></div>
     <section id="compose">
-      <div class="intro"><span class="heroIcon"><i data-icon="mailclock"></i></span><h1 id="formTitle">新建定时消息</h1><p>选择已有的 Codex 对话，安排下一条提示词。</p></div>
+      <div class="intro"><span class="heroIcon"><i data-icon="mailclock"></i></span><h1 id="formTitle">新建定时消息</h1><p>选择已有对话，安排下一条提示词。</p></div>
       <form id="form">
         <h2>发送至</h2>
+        <div class="providers" role="group" aria-label="目标应用"><button type="button" data-provider="codex" aria-pressed="true">Codex</button><button type="button" data-provider="workbuddy" aria-pressed="false">WorkBuddy</button></div>
         <div class="targetrow">
           <label class="destination"><i data-icon="folder"></i><span>项目</span><select id="project" required aria-label="选择项目"></select><i data-icon="chevron"></i></label>
           <label class="destination"><i data-icon="chat"></i><span>对话</span><select id="thread" required aria-label="选择对话"></select><i data-icon="chevron"></i></label>
         </div>
         <label class="heading" for="prompt">提示词</label>
-        <div class="editor"><textarea id="prompt" maxlength="8000" required placeholder="写下想发给 Codex 的消息…"></textarea><div class="editorFoot"><span>将追加到所选对话</span><span id="charCount">0 / 8000</span></div></div>
+        <div class="editor"><textarea id="prompt" maxlength="8000" required placeholder="写下要定时发送的消息…"></textarea><div class="editorFoot"><span>将追加到所选对话</span><span id="charCount">0 / 8000</span></div></div>
         <label class="heading" for="due">发送时间</label>
         <div class="timeRow"><div class="field time"><i data-icon="calendar"></i><input id="due" type="datetime-local" required aria-label="发送日期和时间"></div>
         <div class="shortcuts"><button type="button" data-delay="30">30 分钟后</button><button type="button" data-delay="tomorrow">明早 9 点</button></div></div>
@@ -39,4 +40,11 @@
     </section>
   </div></main>
   <dialog id="cancelDialog"><h2>取消这条发送计划？</h2><p>取消后，提示词会保留在历史记录中。</p><div class="dialogActions"><button class="quiet" id="keep">保留计划</button><button class="primary" id="confirmCancel">取消发送</button></div></dialog>
+  <dialog id="stopDialog" aria-labelledby="stopTitle">
+    <h2 id="stopTitle">停止后台服务？</h2>
+    <p id="pendingCount"></p><p>停止后暂停发送。再次双击 Start.cmd 启动时，到期的待发计划会补发。</p>
+    <p id="stopError" role="alert"></p>
+    <div class="dialogActions"><button class="quiet" id="keepService" autofocus>继续运行</button><button class="primary" id="confirmStop">停止后台服务</button></div>
+  </dialog>
+  <main class="stopped" id="stoppedScreen" hidden><div><h1 tabindex="-1">后台服务已停止</h1><p>可以关闭此标签页了。下次使用时，双击安装目录中的 Start.cmd。</p></div></main>
 </body></html>

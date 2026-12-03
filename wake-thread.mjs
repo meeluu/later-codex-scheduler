@@ -4,6 +4,7 @@ import { createInterface } from 'node:readline';
 // An embedded Codex CLI may have no managed daemon. Resuming through stdio
 // lets Codex drain its own existing queue without submitting a second prompt.
 const active = new Map();
+export function hasThreadWorker() { return active.size > 0; }
 export function wakeThread(executable, threadId) {
   if (active.has(threadId)) return active.get(threadId);
   const child = spawn(executable, ['app-server', '--stdio'], { windowsHide: true, stdio: ['pipe','pipe','ignore'] });

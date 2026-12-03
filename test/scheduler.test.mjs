@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import net from 'node:net';
@@ -17,6 +17,25 @@ test('project targeting, edit, cancel, persistence, interrupted sends and overdu
   db.exec(`CREATE TABLE projects(id, name, position); INSERT INTO projects VALUES ('p', 'Project', 0);
     CREATE TABLE threads(id,project_id,name,title,archived,thread_source,source,attached_thread_parent_id,updated_at);`);
   const threadId = randomUUID();
+  const wb = new DatabaseSync(join(home,'workbuddy.db'));
+  wb.exec(`CREATE TABLE spaces(id,user_id,name,deleted_at,status);
+    CREATE TABLE sessions(id,cwd,status,model,permission_mode,user_id,space_id,custom_title,title,deleted_at,
+    transport,is_background_automation,is_playground,visibility,expert_id,buddy_snapshot_id,plugin_context_json,updated_at);
+    INSERT INTO spaces VALUES ('space','owner','WorkBuddy project',-1,'active');`);
+  wb.prepare("INSERT INTO sessions VALUES (?,?, 'completed','original-model','default','owner','space',NULL,'WB chat',NULL,'local',0,0,NULL,NULL,NULL,NULL,0)").run(threadId,home);
+  wb.close();
+  const transcripts=join(home,'projects','workspace');
+  mkdirSync(transcripts,{recursive:true});
+  writeFileSync(join(transcripts,threadId+'.jsonl'),'');
+  const cli=join(home,'fixture-cli.mjs');
+  writeFileSync(cli,`import {appendFileSync} from 'node:fs';
+    import {join} from 'node:path';
+    const args=process.argv.slice(2), id=args[args.indexOf('--resume')+1];
+    process.stdin.setEncoding('utf8'); let prompt='';
+    for await (const chunk of process.stdin) prompt+=chunk;
+    if(args[args.indexOf('--model')+1]!=='original-model') process.exit(1);
+    appendFileSync(join(process.env.WORKBUDDY_CONFIG_DIR,'projects','workspace',id+'.jsonl'),
+      JSON.stringify({sessionId:id,role:'user',content:[{type:'input_text',text:prompt}]})+'\\n');`);
   const insert = db.prepare("INSERT INTO threads VALUES(?, 'p', NULL, 'Chat', ?, 'user', 'cli', NULL, 0)");
   insert.run(threadId,0); insert.run(randomUUID(),1); db.close();
   const probe = net.createServer().listen(0,'127.0.0.1'); await once(probe,'listening');
@@ -31,7 +50,7 @@ test('project targeting, edit, cancel, persistence, interrupted sends and overdu
   t.after(async()=>{ await stop(); rmSync(home,{recursive:true,force:true}); });
   async function start() {
     child = spawn(process.execPath,[fileURLToPath(new URL('../server.mjs',import.meta.url))],{
-      env:{...process.env,CODEX_HOME:home,LATER_DATA_DIR:home,LATER_PORT:String(port),LATER_CODEX_BIN:join(home,'unavailable-codex')},stdio:'ignore'
+      env:{...process.env,CODEX_HOME:home,WORKBUDDY_CONFIG_DIR:home,LATER_WORKBUDDY_CLI:cli,LATER_DATA_DIR:home,LATER_PORT:String(port),LATER_CODEX_BIN:join(home,'unavailable-codex')},stdio:'ignore'
     });
     for(let n=0;n<100;n++) {
       if(await fetch(base+'health').then(r=>r.ok).catch(()=>false))return;
@@ -47,24 +66,37 @@ test('project targeting, edit, cancel, persistence, interrupted sends and overdu
   assert.equal((await request('POST','jobs',{...task,projectId:'wrong'})).status,400);
   assert.equal((await request('POST','jobs',{...task,due:0})).status,400);
   assert.equal((await request('POST','jobs',task)).status,200);
+  assert.equal((await request('POST','jobs',{...task,provider:'workbuddy'})).status,409);
+  const [wbProject]=await fetch(base+'projects?provider=workbuddy').then(r=>r.json());
+  assert.deepEqual(wbProject.threads,[{id:threadId,title:'WB chat'}]);
+  const wbTask={...task,id:randomUUID(),provider:'workbuddy',projectId:wbProject.id,prompt:'--多行\n原文'};
+  assert.equal((await request('POST','jobs',{...wbTask,projectId:'p'})).status,400);
+  assert.equal((await request('POST','jobs',wbTask)).status,200);
   assert.equal((await request('POST','jobs',task)).status,200);
   assert.equal((await request('PUT','jobs',{...task,prompt:'updated'})).status,200);
   assert.equal((await request('DELETE','jobs/'+task.id)).status,200);
   assert.equal((await request('PUT','jobs',task)).status,409);
   const missed={...task,id:randomUUID()}, uncertain={...task,id:randomUUID()};
   for(const job of [missed,uncertain]) assert.equal((await request('POST','jobs',job)).status,200);
-  await stop();
+  assert.equal((await fetch(base+'shutdown',{method:'POST'})).status,403);
+  assert.equal((await fetch(base+'shutdown')).status,404);
+  const exit=once(child,'exit');
+  const shutdown=await request('POST','shutdown');
+  assert.deepEqual(await shutdown.json(),{stopped:true});
+  assert.equal((await exit)[0],0);
+  await assert.rejects(fetch(base+'health'));
   const store=new DatabaseSync(join(home,'later.sqlite'));
   store.prepare("UPDATE jobs SET status='sending' WHERE id=?").run(uncertain.id);
-  store.prepare('UPDATE jobs SET due=0 WHERE id=?').run(missed.id);store.close();
+  store.prepare('UPDATE jobs SET due=0 WHERE id IN (?,?)').run(missed.id,wbTask.id);store.close();
   await start();
   let jobs;
   for(let n=0;n<70;n++){
     jobs=await fetch(base+'jobs').then(r=>r.json());
-    if(jobs.find(j=>j.id===missed.id).status==='failed')break;
+    if(jobs.find(j=>j.id===missed.id).status==='failed' && jobs.find(j=>j.id===wbTask.id).status==='delivered')break;
     await delay(50);
   }
-  assert.equal(jobs.length,3);
+  assert.equal(jobs.length,4);
+  assert.equal(jobs.find(j=>j.id===wbTask.id).status,'delivered');
   assert.equal(jobs.find(j=>j.id===task.id).prompt,'updated');
   assert.equal(jobs.find(j=>j.id===task.id).status,'cancelled');
   assert.equal(jobs.find(j=>j.id===missed.id).status,'failed');
