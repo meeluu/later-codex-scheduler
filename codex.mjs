@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { existsSync, readdirSync } from 'node:fs';
-import { wakeThread } from './wake-thread.mjs';
+import { queueImageMessage, wakeThread } from './wake-thread.mjs';
 
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 export function catalog(home = process.env.CODEX_HOME || join(homedir(), '.codex')) {
@@ -35,6 +35,7 @@ export function catalog(home = process.env.CODEX_HOME || join(homedir(), '.codex
 // Deliver by immutable thread ID. Codex itself owns queuing and resuming the turn.
 export function deliver(job, executable = process.env.LATER_CODEX_BIN || 'codex') {
   if (!uuid.test(job.threadId)) throw new Error('对话 ID 无效。');
+  if (job.images?.length) return queueImageMessage(executable, job);
   return new Promise(resolve => {
     execFile(executable, ['queue', '--thread', job.threadId, '--message=' + job.prompt, '--resume'],
       { windowsHide: true, timeout: 60_000, maxBuffer: 1024 * 1024 }, async (error, stdout, stderr) => {

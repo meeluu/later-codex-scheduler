@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { createReadStream, existsSync, readdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
@@ -74,7 +74,9 @@ async function hasPromptSince(file, start, job) {
       try { row = JSON.parse(line); } catch { continue; }
       if (row.sessionId !== job.threadId || row.role !== 'user') continue;
       const content = Array.isArray(row.content) ? row.content.map(p => p.text || '').join('') : row.content;
-      if (content === job.prompt) return true;
+      const refs = Array.isArray(row.content) ? row.content.filter(p=>p.type==='image_blob_ref') : [];
+      const expected = job.images || [];
+      if (content === job.prompt && refs.length === expected.length && refs.every((ref,i)=>ref.blob_id===expected[i].id)) return true;
     }
     return false;
   } finally { lines.close(); lines.input.destroy(); }
@@ -85,14 +87,26 @@ export async function deliver(job, home = dataDir()) {
   if (!s || !existsSync(s.cwd)) throw new Error('WorkBuddy 原对话或工作目录已不可用。');
   if (s.status === 'active') throw new Error('WorkBuddy 对话正在运行，请等本轮结束再安排发送。');
   const file = s.file, start = statSync(file).size;
-  const args = [cliPath(), '--resume', s.id, '--print', '--output-format', 'json',
+  const withImages = Boolean(job.images?.length);
+  const args = [cliPath(), '--resume', s.id, '--print', '--output-format', withImages ? 'stream-json' : 'json',
     '--permission-mode', s.permission_mode === 'plan' ? 'plan' : 'default'];
   if (s.model) args.push('--model', s.model);
+  let input = job.prompt;
+  if (withImages) {
+    args.push('--input-format','stream-json','--verbose');
+    const content = job.prompt ? [{type:'text',text:job.prompt}] : [];
+    for (const im of job.images) content.push({type:'image',source:{type:'base64',media_type:im.type,data:im.bytes.toString('base64')}});
+    input = JSON.stringify({type:'user',session_id:s.id,parent_tool_use_id:null,message:{role:'user',content}})+'\n';
+  }
   const result = await new Promise(resolve => {
-    const cli = execFile(process.execPath, args, { cwd: s.cwd, env: cliEnv(home), windowsHide: true, timeout: 1800000, maxBuffer: 8*1024*1024 },
-      (error, stdout, stderr) => resolve({ error, stdout, stderr }));
+    const cli = spawn(process.execPath, args, { cwd:s.cwd, env:cliEnv(home), windowsHide:true, timeout:1800000 });
+    let stdout='', stderr='';
+    cli.stdout.setEncoding('utf8').on('data',chunk=>{stdout=(stdout+chunk).slice(-16384);});
+    cli.stderr.setEncoding('utf8').on('data',chunk=>{stderr=(stderr+chunk).slice(-16384);});
+    cli.once('error',error=>resolve({error,stdout,stderr}));
+    cli.once('close',code=>resolve({error:code!==0,stdout,stderr}));
     cli.stdin.on('error', () => { /* The CLI may exit before reading input. */ });
-    cli.stdin.end(job.prompt, 'utf8');
+    cli.stdin.end(input, 'utf8');
   });
   const loginRequired = /authentication required|please use \/login/i.test(result.stderr + '\n' + result.stdout);
   if (await hasPromptSince(file, start, job).catch(() => false)) {

@@ -30,12 +30,17 @@ test('project targeting, edit, cancel, persistence, interrupted sends and overdu
   const cli=join(home,'fixture-cli.mjs');
   writeFileSync(cli,`import {appendFileSync} from 'node:fs';
     import {join} from 'node:path';
+    import {createHash} from 'node:crypto';
     const args=process.argv.slice(2), id=args[args.indexOf('--resume')+1];
     process.stdin.setEncoding('utf8'); let prompt='';
     for await (const chunk of process.stdin) prompt+=chunk;
     if(args[args.indexOf('--model')+1]!=='original-model') process.exit(1);
+    const content=args.includes('--input-format') ? JSON.parse(prompt).message.content.map(p=>p.type==='text'
+      ? {type:'input_text',text:p.text}
+      : {type:'image_blob_ref',blob_id:createHash('sha256').update(Buffer.from(p.source.data,'base64')).digest('hex')})
+      : [{type:'input_text',text:prompt}];
     appendFileSync(join(process.env.WORKBUDDY_CONFIG_DIR,'projects','workspace',id+'.jsonl'),
-      JSON.stringify({sessionId:id,role:'user',content:[{type:'input_text',text:prompt}]})+'\\n');`);
+      JSON.stringify({sessionId:id,role:'user',content})+'\\n');`);
   const insert = db.prepare("INSERT INTO threads VALUES(?, 'p', NULL, 'Chat', ?, 'user', 'cli', NULL, 0)");
   insert.run(threadId,0); insert.run(randomUUID(),1); db.close();
   const probe = net.createServer().listen(0,'127.0.0.1'); await once(probe,'listening');
@@ -69,9 +74,21 @@ test('project targeting, edit, cancel, persistence, interrupted sends and overdu
   assert.equal((await request('POST','jobs',{...task,provider:'workbuddy'})).status,409);
   const [wbProject]=await fetch(base+'projects?provider=workbuddy').then(r=>r.json());
   assert.deepEqual(wbProject.threads,[{id:threadId,title:'WB chat'}]);
-  const wbTask={...task,id:randomUUID(),provider:'workbuddy',projectId:wbProject.id,prompt:'--多行\n原文'};
+  const png={name:'截图.png',data:'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jh1sAAAAASUVORK5CYII='};
+  const wbTask={...task,id:randomUUID(),provider:'workbuddy',projectId:wbProject.id,prompt:'',images:[png]};
   assert.equal((await request('POST','jobs',{...wbTask,projectId:'p'})).status,400);
   assert.equal((await request('POST','jobs',wbTask)).status,200);
+  const saved=await (await request('POST','jobs',wbTask)).json();
+  assert.equal(saved.images[0].name,png.name);
+  assert.equal(saved.images[0].data,undefined);
+  const binary=await fetch(base+'jobs/'+wbTask.id+'/images/'+saved.images[0].id);
+  assert.equal(binary.headers.get('content-type'),'image/png');
+  assert.equal(Buffer.from(await binary.arrayBuffer()).toString('base64'),png.data);
+  assert.equal((await request('POST','jobs',{...wbTask,images:[]})).status,409);
+  assert.equal((await request('PUT','jobs',{...wbTask,images:[{data:'Zm9v'}]})).status,400);
+  assert.equal((await request('PUT','jobs',{...wbTask,images:Array(5).fill(png)})).status,400);
+  assert.equal((await request('POST','jobs',{...wbTask,id:randomUUID(),images:saved.images})).status,400);
+  assert.equal((await request('PUT','jobs',{...wbTask,prompt:'--多行\n原文',images:saved.images})).status,200);
   assert.equal((await request('POST','jobs',task)).status,200);
   assert.equal((await request('PUT','jobs',{...task,prompt:'updated'})).status,200);
   assert.equal((await request('DELETE','jobs/'+task.id)).status,200);

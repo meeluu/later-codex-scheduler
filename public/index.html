@@ -26,7 +26,12 @@
           <label class="destination"><i data-icon="chat"></i><span>对话</span><select id="thread" required aria-label="选择对话"></select><i data-icon="chevron"></i></label>
         </div>
         <label class="heading" for="prompt">提示词</label>
-        <div class="editor"><textarea id="prompt" maxlength="8000" required placeholder="写下要定时发送的消息…"></textarea><div class="editorFoot"><span>将追加到所选对话</span><span id="charCount">0 / 8000</span></div></div>
+        <div class="editor" id="editor">
+          <div id="draftImages" class="imageStrip" hidden></div>
+          <textarea id="prompt" maxlength="8000" placeholder="写下要发送的消息，或在这里粘贴、拖入图片…"></textarea>
+          <div class="editorFoot"><button type="button" class="attach" id="attach" title="PNG、JPEG、WebP，最多 4 张，每张 4 MiB，总计 8 MiB">＋ 添加图片</button><span id="charCount">0 / 8000</span></div>
+          <input hidden id="imageFiles" type="file" accept="image/png,image/jpeg,image/webp" multiple>
+        </div>
         <label class="heading" for="due">发送时间</label>
         <div class="timeRow"><div class="field time"><i data-icon="calendar"></i><input id="due" type="datetime-local" required aria-label="发送日期和时间"></div>
         <div class="shortcuts"><button type="button" data-delay="30">30 分钟后</button><button type="button" data-delay="tomorrow">明早 9 点</button></div></div>

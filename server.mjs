@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { catalog, deliver } from './codex.mjs';
 import * as workbuddy from './workbuddy.mjs';
 import { hasThreadWorker } from './wake-thread.mjs';
+import { imageStore } from './images.mjs';
 
 const root = dirname(fileURLToPath(import.meta.url));
 const data = process.env.LATER_DATA_DIR || join(root, '.local');
@@ -24,6 +25,8 @@ if (!db.prepare('PRAGMA table_info(jobs)').all().some(col => col.name === 'provi
   db.exec("ALTER TABLE jobs ADD COLUMN provider TEXT NOT NULL DEFAULT 'codex'");
 }
 const getJob = db.prepare('SELECT * FROM jobs WHERE id=?');
+const images = imageStore(db);
+const describe = job => ({...job, images:images.list(job.id)});
 const change = db.prepare('UPDATE jobs SET status=?, detail=? WHERE id=? AND status=?');
 const missing = (message, status = 400) => Object.assign(new Error(message), { status });
 const assets = new Map(Object.entries({
@@ -44,7 +47,7 @@ async function body(req) {
   let size = 0;
   for await (const part of req) {
     size += part.length;
-    if (size > 96 * 1024) throw missing('消息太长。', 413);
+    if (size > 12 * 1024 * 1024) throw missing('图片和文字超出大小限制。', 413);
     parts.push(part);
   }
   try { return JSON.parse(Buffer.concat(parts).toString()); } catch { throw missing('数据格式有误。'); }
@@ -53,20 +56,30 @@ function save(input, edit) {
   if (!input || typeof input !== 'object' || !/^[a-f0-9-]{36}$/i.test(input.id)) throw missing('计划 ID 无效。');
   const { id, provider = 'codex', projectId, threadId, prompt, due } = input;
   const existing = getJob.get(id);
+  const attachments = input.images === undefined && edit ? images.load(id) : images.parse(id,input.images === undefined ? [] : input.images);
   if (!edit && existing) {
-    if (existing.provider === provider && existing.prompt === prompt && existing.due === due && existing.projectId === projectId && existing.threadId === threadId) return existing;
+    const saved = describe(existing);
+    const sameImages = saved.images.length === attachments.length && saved.images.every((im,i) => im.id === attachments[i].id && im.name === attachments[i].name);
+    if (sameImages && existing.provider === provider && existing.prompt === prompt && existing.due === due && existing.projectId === projectId && existing.threadId === threadId) return saved;
     throw missing('计划编号冲突，请重新创建。', 409);
   }
   if (edit && existing?.status !== 'pending') throw missing('这条计划已无法编辑。', 409);
   if (!Number.isSafeInteger(due) || due <= Date.now() || due > 8640000000000000) throw missing('请选择未来的发送时间。');
-  if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 8000 || prompt.includes('\0')) throw missing('请输入 1 至 8000 个字符的提示词。');
+  if (typeof prompt !== 'string' || (!prompt.trim() && !attachments.length) || prompt.length > 8000 || prompt.includes('\0')) throw missing('请添加文字或图片，文字最多 8000 个字符。');
   const p = projects(provider).find(item => item.id === projectId);
   const t = p?.threads.find(item => item.id === threadId);
   if (!t) throw missing('所选对话已移动或归档，请刷新项目后重选。');
   const args = [provider, projectId, p.name, threadId, t.title, prompt, due, id];
-  if (edit) db.prepare("UPDATE jobs SET provider=?, projectId=?, project=?, threadId=?, thread=?, prompt=?, due=? WHERE id=? AND status='pending'").run(...args);
-  else db.prepare('INSERT INTO jobs(provider,projectId,project,threadId,thread,prompt,due,id) VALUES (?,?,?,?,?,?,?,?)').run(...args);
-  return getJob.get(id);
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    if (edit) {
+      const updated = db.prepare("UPDATE jobs SET provider=?, projectId=?, project=?, threadId=?, thread=?, prompt=?, due=? WHERE id=? AND status='pending'").run(...args);
+      if (!updated.changes) throw missing('这条计划已无法编辑。',409);
+    } else db.prepare('INSERT INTO jobs(provider,projectId,project,threadId,thread,prompt,due,id) VALUES (?,?,?,?,?,?,?,?)').run(...args);
+    images.replace(id,attachments);
+    db.exec('COMMIT');
+  } catch (err) { db.exec('ROLLBACK'); throw err; }
+  return describe(getJob.get(id));
 }
 let scheduler;
 let stopping = false;
@@ -77,7 +90,7 @@ const server = http.createServer(async (req, res) => {
   };
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('Content-Security-Policy', "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'none'");
+  res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' blob:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'none'");
   try {
     if (req.headers.host !== host || (req.headers.origin && req.headers.origin !== 'http://' + host) ||
         req.headers['sec-fetch-site'] === 'cross-site') throw missing('仅允许从本机应用访问。', 403);
@@ -93,7 +106,14 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && url.startsWith('/api/projects?')) {
       return respond(200, projects(new URL(url, 'http://' + host).searchParams.get('provider')));
     }
-    if (req.method === 'GET' && url === '/api/jobs') return respond(200, db.prepare('SELECT * FROM jobs ORDER BY due, id').all());
+    if (req.method === 'GET' && url === '/api/jobs') return respond(200, db.prepare('SELECT * FROM jobs ORDER BY due, id').all().map(describe));
+    const imagePath = /^\/api\/jobs\/([a-f0-9-]{36})\/images\/([a-f0-9]{64})$/i.exec(url);
+    if (req.method === 'GET' && imagePath) {
+      const image = images.read(imagePath[1],imagePath[2]);
+      if (!image) throw missing('找不到这张图片。',404);
+      res.writeHead(200,{'Content-Type':image.type});
+      return res.end(image.bytes);
+    }
     if (req.method !== 'GET' && req.headers['x-later'] !== '1') throw missing('请求来源无效。', 403);
     if (url === '/api/shutdown' && req.method === 'POST') {
       if (busyThreads.size || hasThreadWorker()) throw missing('Later 正在投递消息或协助 Codex 处理对话，请等本轮结束后再停止。', 409);
@@ -131,6 +151,7 @@ async function sendJob(job) {
     try {
       const project = projects(job.provider).find(p => p.id === job.projectId);
       if (!project?.threads.some(t => t.id === job.threadId)) throw new Error('目标对话已移动或归档，请重新选择。');
+      job.images = images.load(job.id);
       result = await (job.provider === 'workbuddy' ? workbuddy.deliver(job) : deliver(job));
     } catch (err) { result = { status: 'failed', detail: err.message }; }
     change.run(result.status, result.detail, job.id, 'sending');

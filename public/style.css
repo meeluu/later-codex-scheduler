@@ -89,3 +89,11 @@ main{flex:1;min-width:0}header{height:66px;border-bottom:1px solid #edeeea;displ
 .providers{display:inline-flex;gap:3px;padding:3px;margin-bottom:12px;border:1px solid var(--line);border-radius:10px;background:#f6f7f4}
 .providers button{padding:6px 15px;border-radius:7px;color:var(--muted);font-size:13px}
 .providers button[aria-pressed="true"]{background:white;color:var(--text);box-shadow:0 1px 4px #27322224;font-weight:600}
+.attach{border:1px solid var(--line);border-radius:8px;padding:4px 10px;color:var(--text);font-size:13px}
+.attach:hover{background:#eef2eb}
+.imageStrip{display:flex;flex-wrap:wrap;gap:9px;padding:10px 0}
+.editor .imageStrip{padding:14px 14px 0}
+.imageStrip a{display:block}
+.imageStrip img{display:block;width:62px;height:62px;object-fit:cover;border:1px solid var(--line);border-radius:8px}
+.imageTile{position:relative}
+.imageTile button{position:absolute;right:-5px;top:-5px;background:white;border:1px solid var(--line);border-radius:50%;width:22px;height:22px;line-height:18px}

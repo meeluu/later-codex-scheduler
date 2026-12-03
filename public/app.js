@@ -92,6 +92,9 @@ async function loadProjects(next = provider, project = $('project').value, threa
   threads(thread);
 }
 function editMode(job) {
+  for (const im of draftImages) if (im.file) URL.revokeObjectURL(im.url);
+  draftImages=(job?.images || []).map(im=>({...im,url:imageUrl(job,im)}));
+  renderDraftImages();
   state.edit=job?.id || null; state.requestId=crypto.randomUUID();
   $('formTitle').textContent=job?'编辑定时消息':'新建定时消息';
   $('submit').querySelector('span').textContent=job?'保存修改':'安排发送';
@@ -104,6 +107,52 @@ function editMode(job) {
   charCount(); view('compose');
 }
 function charCount(){ $('charCount').textContent=$('prompt').value.length+' / 8000'; }
+let draftImages=[];
+const imageUrl=(job,im)=>'/api/jobs/'+job.id+'/images/'+im.id;
+function thumbnail(im, url) {
+  const link=el('a'); link.href=url; link.target='_blank'; link.rel='noopener';
+  const img=el('img'); img.src=url; img.alt=im.name; img.loading='lazy';
+  link.append(img);return link;
+}
+function renderDraftImages() {
+  $('draftImages').hidden=!draftImages.length;
+  $('draftImages').replaceChildren(...draftImages.map(im=>{
+    const tile=el('div','','imageTile');
+    const remove=el('button','×'); remove.type='button';remove.setAttribute('aria-label','移除 '+im.name);
+    remove.onclick=()=>{
+      draftImages=draftImages.filter(item=>item!==im);
+      if(im.file) URL.revokeObjectURL(im.url);
+      renderDraftImages(); $('attach').focus();
+    };
+    tile.append(thumbnail(im,im.url),remove);return tile;
+  }));
+}
+function addImages(files) {
+  if (!files.length) return;
+  if (files.some(f=>!['image/png','image/jpeg','image/webp'].includes(f.type)))
+    return notice('请选择 PNG、JPEG 或 WebP 图片。',true);
+  if (draftImages.length+files.length>4 || files.some(f=>!f.size || f.size>4*1024*1024) ||
+      [...draftImages,...files].reduce((sum,f)=>sum+f.size,0)>8*1024*1024)
+    return notice('每条计划最多 4 张图片，每张最大 4 MiB，总计最大 8 MiB。',true);
+  for(const file of files) draftImages.push({file,name:file.name,size:file.size,url:URL.createObjectURL(file)});
+  renderDraftImages();notice();
+}
+function uploadImage(im) {
+  if (!im.file) return {id:im.id,name:im.name};
+  return new Promise((resolve,reject)=>{
+    const reader=new FileReader();
+    reader.onload=()=>resolve({name:im.name,data:reader.result.split(',')[1]});
+    reader.onerror=()=>reject(new Error('读取图片失败，请重新选择。'));
+    reader.readAsDataURL(im.file);
+  });
+}
+$('attach').onclick=()=>$('imageFiles').click();
+$('imageFiles').onchange=e=>{addImages([...e.target.files]);e.target.value='';};
+$('editor').onpaste=e=>{
+  const files=[...e.clipboardData.files];if(files.length){e.preventDefault();addImages(files);}
+};
+$('editor').ondragover=e=>{if(e.dataTransfer.types.includes('Files'))e.preventDefault();};
+$('editor').ondrop=e=>{if(e.dataTransfer.files.length){e.preventDefault();addImages([...e.dataTransfer.files]);}};
 function renderJobs() {
   const jobs=state.jobs.filter(j=>pending(j)===(state.tab==='waiting'));
   if (state.tab==='history') jobs.reverse();
@@ -113,6 +162,9 @@ function renderJobs() {
     const box=el('article','','job'), top=el('div','','jobTop');
     top.append(el('strong',when(j.due)),el('span',labels[j.status]||j.status,'badge')); box.append(top);
     box.append(el('p',j.prompt),el('small',providers[j.provider || 'codex']+'  /  '+j.project+'  /  '+j.thread));
+    if (j.images?.length) {
+      const strip=el('div','','imageStrip');strip.append(...j.images.map(im=>thumbnail(im,imageUrl(j,im))));box.append(strip);
+    }
     if (j.detail) box.append(el('small',j.detail));
     if (j.status==='pending') {
       const buttons=el('div','','jobActions'),edit=el('button','编辑'),cancel=el('button','取消');
@@ -141,13 +193,16 @@ async function loadJobs() {
 }
 $('form').onsubmit=async e=>{
   e.preventDefault(); const due=new Date($('due').value).getTime(),prompt=$('prompt').value;
-  if (!$('thread').value || !prompt.trim() || !(due>Date.now())) return notice('请选择项目、对话、未来的时间，并填写提示词。',true);
+  if (!$('thread').value || (!prompt.trim() && !draftImages.length) || !(due>Date.now())) return notice('请选择项目、对话和未来的时间，并添加文字或图片。',true);
   $('submit').disabled=true;
   try {
     const editing=Boolean(state.edit);
-    await api('jobs',editing?'PUT':'POST',{id:state.edit||state.requestId,provider,projectId:$('project').value,threadId:$('thread').value,prompt,due});
+    const payload={id:state.edit||state.requestId,provider,projectId:$('project').value,threadId:$('thread').value,prompt,due};
+    $('form').inert=true;
+    payload.images=await Promise.all(draftImages.map(uploadImage));
+    await api('jobs',editing?'PUT':'POST',payload);
     editMode(null);state.tab='waiting';view('plans');await loadJobs();notice(editing?'已保存修改。':'已安排发送 · '+when(due));
-  } catch(err){notice(err.message,true);} finally{$('submit').disabled=false;}
+  } catch(err){notice(err.message,true);} finally{$('form').inert=false;$('submit').disabled=false;}
 };
 $('confirmCancel').onclick=async()=>{
   $('cancelDialog').close();
